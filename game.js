@@ -33,12 +33,22 @@
   /* ---------- UI (injected, so the Google Sites embed is one line) ---------- */
   var style = document.createElement("style");
   style.textContent =
-    "html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#000}" +
-    "#unity-canvas{width:100vw;height:100vh;display:block}" +
+    "html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#000;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}" +
+    "#unity-canvas{width:100vw;height:100vh;height:100dvh;display:block;touch-action:none;outline:none}" +
+    "#pi-fs{position:fixed;right:8px;top:8px;z-index:5;width:36px;height:36px;border:0;border-radius:6px;background:rgba(0,0,0,.45);color:#fff;font-size:20px;opacity:.6}" +
     "#pi-loader{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#0b0b0b;color:#fff;font-family:sans-serif;text-align:center}" +
     "#pi-bar{width:60%;height:12px;background:#333}#pi-fill{height:100%;width:0%;background:#4caf50}";
   document.head.appendChild(style);
   document.title = "Plague Inc";
+  if (!document.querySelector("meta[name=viewport]")) {
+    var mv = document.createElement("meta");
+    mv.name = "viewport";
+    mv.content = "width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover";
+    document.head.appendChild(mv);
+  }
+  var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+  document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+  document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
   var loaderEl = document.createElement("div");
   loaderEl.id = "pi-loader";
@@ -107,11 +117,9 @@
   async function loadFile(file) {
     var parts = [];
     for (var i = 0; i < file.parts; i++) parts.push(BUILD + file.name + ".part" + String(i).padStart(2, "0"));
-    var bufs = await Promise.all(parts.map(fetchPart));
-    var size = 0; bufs.forEach(function (b) { size += b.byteLength; });
-    var out = new Uint8Array(size), off = 0;
-    bufs.forEach(function (b) { out.set(b, off); off += b.byteLength; });
-    return out;
+    // Keep the parts as-is: a Blob can be built from them without a 2nd full copy
+    // in RAM (important on phones).
+    return await Promise.all(parts.map(fetchPart));
   }
 
   function loadScript(src) {
@@ -145,8 +153,8 @@
     await loadScript(BUILD + LOADER);
 
     var res = await Promise.all([loadFile(FILES[0]), loadFile(FILES[1])]);
-    var wasmUrl = URL.createObjectURL(new Blob([res[0]], { type: "application/wasm" }));
-    var dataUrl = URL.createObjectURL(new Blob([res[1]]));
+    var wasmUrl = URL.createObjectURL(new Blob(res[0], { type: "application/wasm" }));
+    var dataUrl = URL.createObjectURL(new Blob(res[1]));
     loaderEl.style.display = "none";
 
     await createUnityInstance(canvas, {
@@ -154,10 +162,25 @@
       frameworkUrl: BUILD + FRAMEWORK,
       codeUrl: wasmUrl,
       streamingAssetsUrl: BASE + "StreamingAssets",
+      // Phones: cap render resolution (big FPS/battery/memory win, still sharp)
+      devicePixelRatio: isMobile ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2),
       companyName: "Ndemic Creations",
       productName: "Plague Inc",
       productVersion: "1.18.3.2"
     });
+
+    // fullscreen button + landscape lock (where the browser allows it)
+    var fs = document.createElement("button");
+    fs.id = "pi-fs"; fs.textContent = "\u26F6";
+    fs.onclick = function () {
+      var el = document.documentElement;
+      var req = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (req) Promise.resolve(req.call(el)).then(function () {
+        if (screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {});
+      }).catch(function () {});
+      fs.style.display = "none";
+    };
+    if (isMobile && (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) document.body.appendChild(fs);
 
     // warm the cache with the intro video so a fully-offline run has it too
     if (offline) fetch(BASE + VIDEO).then(function (r) { return r.arrayBuffer(); }).catch(function () {});
