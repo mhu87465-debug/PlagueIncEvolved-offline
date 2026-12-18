@@ -47,6 +47,7 @@
     document.head.appendChild(mv);
   }
   var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+  var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
   document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
   document.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
@@ -157,17 +158,35 @@
     var dataUrl = URL.createObjectURL(new Blob(res[1]));
     loaderEl.style.display = "none";
 
-    await createUnityInstance(canvas, {
+    var unity = await createUnityInstance(canvas, {
       dataUrl: dataUrl,
       frameworkUrl: BUILD + FRAMEWORK,
       codeUrl: wasmUrl,
       streamingAssetsUrl: BASE + "StreamingAssets",
       // Phones: cap render resolution (big FPS/battery/memory win, still sharp)
-      devicePixelRatio: isMobile ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2),
+      // iPad (9th gen = 2160x1620 @2x, 3 GB RAM): 1x keeps WebGL memory + GPU load low
+      devicePixelRatio: isIOS ? 1 : isMobile ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2),
       companyName: "Ndemic Creations",
       productName: "Plague Inc",
       productVersion: "1.18.3.2"
     });
+
+    // Free the ~300 MB download copies: Unity has its own copy now (matters a lot on iPad).
+    res = null;
+    URL.revokeObjectURL(wasmUrl);
+    URL.revokeObjectURL(dataUrl);
+
+    // "Black until the mouse moves" fix: Unity only paints after it has seen a
+    // size/input event, so give it one (and a few retries while it boots).
+    function kick() {
+      window.dispatchEvent(new Event("resize"));
+      canvas.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1, clientY: 1 }));
+      canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 1, clientY: 1 }));
+      canvas.focus && canvas.focus();
+    }
+    kick();
+    [100, 500, 1500, 3000, 6000].forEach(function (t) { setTimeout(kick, t); });
+    canvas.tabIndex = 1;
 
     // fullscreen button + landscape lock (where the browser allows it)
     var fs = document.createElement("button");
