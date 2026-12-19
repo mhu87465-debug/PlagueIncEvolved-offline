@@ -62,6 +62,16 @@
   var fillEl = loaderEl.querySelector("#pi-fill");
   var subEl = loaderEl.querySelector("#pi-sub");
 
+  var booted = false;
+  function showError(msg) {
+    if (booted) return;
+    loaderEl.style.display = "flex";
+    textEl.textContent = "Error: " + msg;
+    subEl.textContent = "Take a screenshot of this and reload.";
+  }
+  window.addEventListener("error", function (e) { showError(e.message || "script error"); });
+  window.addEventListener("unhandledrejection", function (e) { showError((e.reason && e.reason.message) || String(e.reason)); });
+
   /* ---------- helpers ---------- */
   var partProgress = new Map();
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -93,9 +103,9 @@
       partProgress.set(key, received);
       updateUI();
     }
-    var out = new Uint8Array(received), off = 0;
-    for (var i = 0; i < chunks.length; i++) { out.set(chunks[i], off); off += chunks[i].byteLength; }
-    return out;
+    // Turn the chunks into one Blob right away so the raw chunks can be freed
+    // (no big Uint8Array copy; keeps peak memory ~1x the download on iPad).
+    return new Blob(chunks);
   }
 
   async function fetchPart(url) {
@@ -120,7 +130,23 @@
     for (var i = 0; i < file.parts; i++) parts.push(BUILD + file.name + ".part" + String(i).padStart(2, "0"));
     // Keep the parts as-is: a Blob can be built from them without a 2nd full copy
     // in RAM (important on phones).
-    return await Promise.all(parts.map(fetchPart));
+    return await Promise.all(parts.map(function (u) { return limited(function () { return fetchPart(u); }); }));
+  }
+
+  // Only a few downloads at once: 17 simultaneous 20 MB fetches can kill an iPad tab.
+  var MAX_PARALLEL = isIOS ? 3 : isMobile ? 4 : 8;
+  var running = 0, waiting = [];
+  function limited(fn) {
+    return new Promise(function (resolve, reject) {
+      function run() {
+        running++;
+        fn().then(resolve, reject).then(function () {
+          running--;
+          if (waiting.length) waiting.shift()();
+        });
+      }
+      if (running < MAX_PARALLEL) run(); else waiting.push(run);
+    });
   }
 
   function loadScript(src) {
@@ -171,6 +197,7 @@
       productVersion: "1.18.3.2"
     });
 
+    booted = true;
     // Free the ~300 MB download copies: Unity has its own copy now (matters a lot on iPad).
     res = null;
     URL.revokeObjectURL(wasmUrl);
